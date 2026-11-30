@@ -14,6 +14,7 @@ python scaffold.py
 - [x] **2.** eps_from_output
 - [x] **3.** formulation_loss
 - [x] **4.** sample_timesteps
+- [x] **5.** shift_timesteps
 
 ---
 

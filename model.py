@@ -333,3 +333,37 @@ def sample_timesteps(n, sampler="uniform", generator=None, m=0.0, s=1.0):
 
     return t
 
+# Step 5 - shift_timesteps
+def shift_timesteps(t, alpha):
+    """
+    Apply the resolution-dependent timestep shift.
+
+    The transformation is:
+
+        t_m = alpha * t / (1 + (alpha - 1) * t)
+
+    Args:
+        t (torch.Tensor): Timesteps of any shape.
+        alpha (float): Positive shift parameter.
+
+    Returns:
+        torch.Tensor: Shifted timesteps with the same shape as t.
+    """
+    # Ensure that the input is a floating-point tensor.
+    t = torch.as_tensor(t)
+
+    if not torch.is_floating_point(t):
+        t = t.to(dtype=torch.get_default_dtype())
+
+    # The shift parameter must be positive.
+    if alpha <= 0:
+        raise ValueError("alpha must be a positive number.")
+
+    # Apply the resolution-dependent timestep transformation.
+    shifted_t = (
+        alpha * t
+        / (1.0 + (alpha - 1.0) * t)
+    )
+
+    return shifted_t
+
