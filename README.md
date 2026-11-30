@@ -18,6 +18,7 @@ python scaffold.py
 - [x] **6.** text_conditioning
 - [x] **7.** patchify
 - [x] **8.** joint_attention
+- [x] **9.** RMSNorm
 
 ---
 

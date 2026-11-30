@@ -723,3 +723,46 @@ def joint_attention(q_c, k_c, v_c, q_x, k_x, v_x):
 
     return o_c, o_x, logits
 
+# Step 9 - RMSNorm
+class RMSNorm(nn.Module):
+    """
+    Root Mean Square Normalization with a learnable scale.
+
+    Normalizes the input over its last dimension:
+
+        RMSNorm(x) = x / sqrt(mean(x^2) + eps) * weight
+
+    No mean subtraction or bias is applied.
+
+    Args:
+        dim (int): Size of the last input dimension.
+        eps (float): Small numerical stability constant.
+    """
+
+    def __init__(self, dim, eps=1e-6):
+        super().__init__()
+
+        # Store epsilon for numerical stability.
+        self.eps = eps
+
+        # Learnable scaling parameter initialized to ones.
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def forward(self, x):
+        """
+        Apply RMS normalization over the last dimension.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (..., dim).
+
+        Returns:
+            torch.Tensor: Normalized tensor with the same shape as x.
+        """
+        # Calculate the root mean square along the last dimension.
+        rms = torch.sqrt(
+            x.square().mean(dim=-1, keepdim=True) + self.eps
+        )
+
+        # Normalize the input and apply the learnable scale.
+        return (x / rms) * self.weight
+
