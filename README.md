@@ -23,6 +23,7 @@ python scaffold.py
 - [x] **11.** MMDiT
 - [x] **12.** train_flow
 - [x] **13.** euler_sample
+- [x] **14.** nondominated_rank
 
 ---
 

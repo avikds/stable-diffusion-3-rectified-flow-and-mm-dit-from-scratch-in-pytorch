@@ -1613,3 +1613,105 @@ def euler_sample(
 
     return z, path_length
 
+# Step 14 - nondominated_rank
+def nondominated_rank(clip, fid):
+    """
+    Perform non-dominated sorting using two evaluation metrics.
+
+    Objectives:
+        - Maximize CLIP score.
+        - Minimize FID.
+
+    A formulation j dominates formulation i when:
+
+        clip[j] >= clip[i]
+        fid[j] <= fid[i]
+
+    and at least one inequality is strict.
+
+    The algorithm repeatedly identifies the non-dominated
+    formulations, assigns them the current front number, and
+    removes them before processing the next front.
+
+    Formulations with identical scores do not dominate each other
+    and therefore belong to the same Pareto front.
+
+    Args:
+        clip (list): CLIP scores, where higher is better.
+        fid (list): FID scores, where lower is better.
+
+    Returns:
+        list: Non-dominated rank of each formulation.
+              Rank 1 represents the best Pareto front.
+    """
+    # Both metric lists must contain the same number of entries.
+    if len(clip) != len(fid):
+        raise ValueError(
+            "CLIP and FID lists must have the same length."
+        )
+
+    n = len(clip)
+
+    # Initialize the rank of every formulation.
+    ranks = [0] * n
+
+    # Initially, all formulations are unranked.
+    remaining = list(range(n))
+
+    # Pareto front numbering starts at 1.
+    current_rank = 1
+
+    # Continue until every formulation has been assigned a rank.
+    while remaining:
+
+        # Store the indices belonging to the current Pareto front.
+        front = []
+
+        # Examine every formulation that has not yet been ranked.
+        for i in remaining:
+
+            dominated = False
+
+            # Check whether another unranked formulation
+            # dominates the current formulation.
+            for j in remaining:
+
+                if i == j:
+                    continue
+
+                # Formulation j dominates formulation i when
+                # it is no worse in both objectives and strictly
+                # better in at least one objective.
+                if (
+                    clip[j] >= clip[i]
+                    and fid[j] <= fid[i]
+                    and (
+                        clip[j] > clip[i]
+                        or fid[j] < fid[i]
+                    )
+                ):
+                    dominated = True
+                    break
+
+            # A formulation is part of the current front if
+            # no other unranked formulation dominates it.
+            if not dominated:
+                front.append(i)
+
+        # Assign the current rank to every member of this front.
+        for i in front:
+            ranks[i] = current_rank
+
+        # Remove the current front from the unranked formulations.
+        front_indices = set(front)
+
+        remaining = [
+            i for i in remaining
+            if i not in front_indices
+        ]
+
+        # Move to the next Pareto front.
+        current_rank += 1
+
+    return ranks
+
