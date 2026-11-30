@@ -256,3 +256,80 @@ def formulation_loss(out, z, eps, t, form):
 
     return loss
 
+# Step 4 - sample_timesteps
+def sample_timesteps(n, sampler="uniform", generator=None, m=0.0, s=1.0):
+    """
+    Sample n training timesteps in the interval (0, 1).
+
+    Supported sampling strategies:
+        - "uniform": Uniform sampling.
+        - "lognorm": Logit-normal sampling with location m and scale s.
+        - "mode": Mode sampling with adjustable scale s.
+        - "cosmap": Cosine-map sampling.
+
+    Args:
+        n (int): Number of timesteps to sample.
+        sampler (str): Sampling strategy.
+        generator (torch.Generator, optional): Random number generator
+            for reproducible sampling.
+        m (float): Location parameter for logit-normal sampling.
+        s (float): Scale parameter for logit-normal and mode sampling.
+
+    Returns:
+        torch.Tensor: Tensor containing n timesteps in (0, 1).
+    """
+    # Validate the requested sampling strategy.
+    valid_samplers = ("uniform", "lognorm", "mode", "cosmap")
+
+    if sampler not in valid_samplers:
+        raise ValueError(
+            f"Unsupported sampler: {sampler!r}. "
+            f"Expected one of {valid_samplers}."
+        )
+
+    # Logit-normal sampling uses standard normal random variables.
+    if sampler == "lognorm":
+        u = torch.randn(n, generator=generator)
+
+        # Apply the location and scale transformation, followed
+        # by the logistic sigmoid function.
+        t = torch.sigmoid(m + s * u)
+
+    else:
+        # The remaining sampling strategies start with uniform
+        # random variables in the interval [0, 1).
+        u = torch.rand(n, generator=generator)
+
+        if sampler == "uniform":
+            # Standard uniform timestep sampling.
+            t = u
+
+        elif sampler == "mode":
+            # Mode sampling with adjustable heavy tails.
+            #
+            # f_mode(u; s) = 1 - u
+            #                - s * (cos(pi*u/2)^2 - 1 + u)
+            t = (
+                1.0
+                - u
+                - s * (
+                    torch.cos(0.5 * torch.pi * u).square()
+                    - 1.0
+                    + u
+                )
+            )
+
+        elif sampler == "cosmap":
+            # Cosine-map timestep sampling.
+            #
+            # t = 1 - 1 / (tan(pi*u/2) + 1)
+            t = 1.0 - 1.0 / (
+                torch.tan(0.5 * torch.pi * u) + 1.0
+            )
+
+    # Keep all sampled timesteps strictly inside (0, 1).
+    # This prevents numerical singularities at the endpoints.
+    t = torch.clamp(t, min=1e-5, max=1.0 - 1e-5)
+
+    return t
+
