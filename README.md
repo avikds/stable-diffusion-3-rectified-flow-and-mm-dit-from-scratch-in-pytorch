@@ -17,6 +17,7 @@ python scaffold.py
 - [x] **5.** shift_timesteps
 - [x] **6.** text_conditioning
 - [x] **7.** patchify
+- [x] **8.** joint_attention
 
 ---
 

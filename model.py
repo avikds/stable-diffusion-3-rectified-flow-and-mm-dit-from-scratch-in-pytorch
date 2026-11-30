@@ -648,3 +648,78 @@ def unpatchify(seq, C, H, W, p=2):
 
     return x
 
+# Step 8 - joint_attention
+def joint_attention(q_c, k_c, v_c, q_x, k_x, v_x):
+    """
+    Perform joint scaled dot-product attention over text and image tokens.
+
+    Text tensors:
+        q_c, k_c, v_c: (B, heads, L_c, d)
+
+    Image tensors:
+        q_x, k_x, v_x: (B, heads, L_x, d)
+
+    Text tokens are concatenated before image tokens along the
+    sequence dimension. Both streams participate in the same
+    attention operation.
+
+    Args:
+        q_c, k_c, v_c (torch.Tensor): Text queries, keys, and values.
+        q_x, k_x, v_x (torch.Tensor): Image queries, keys, and values.
+
+    Returns:
+        tuple:
+            o_c: Text attention output, shape (B, heads, L_c, d).
+            o_x: Image attention output, shape (B, heads, L_x, d).
+            logits: Attention logits, shape
+                    (B, heads, L_c + L_x, L_c + L_x).
+    """
+    # Record the number of text tokens.
+    L_c = q_c.shape[-2]
+
+    # Determine the head dimension for attention scaling.
+    d = q_c.shape[-1]
+
+    # ---------------------------------------------------------
+    # 1. Construct the joint query, key, and value sequences.
+    # ---------------------------------------------------------
+    # Concatenate text tokens first and image tokens second.
+    # The sequence dimension is -2.
+    q = torch.cat([q_c, q_x], dim=-2)
+    k = torch.cat([k_c, k_x], dim=-2)
+    v = torch.cat([v_c, v_x], dim=-2)
+
+    # ---------------------------------------------------------
+    # 2. Calculate scaled dot-product attention logits.
+    # ---------------------------------------------------------
+    # logits = QK^T / sqrt(d)
+    #
+    # Transpose the final two dimensions of K to calculate
+    # pairwise similarities between all joint tokens.
+    logits = torch.matmul(
+        q,
+        k.transpose(-2, -1)
+    ) * (d ** -0.5)
+
+    # ---------------------------------------------------------
+    # 3. Compute attention weights.
+    # ---------------------------------------------------------
+    # Every text and image token can attend to every other token.
+    # No attention mask is applied.
+    attention_weights = torch.softmax(logits, dim=-1)
+
+    # ---------------------------------------------------------
+    # 4. Compute joint attention output.
+    # ---------------------------------------------------------
+    output = torch.matmul(attention_weights, v)
+
+    # ---------------------------------------------------------
+    # 5. Separate text and image attention outputs.
+    # ---------------------------------------------------------
+    # The first L_c positions correspond to text tokens.
+    # The remaining positions correspond to image tokens.
+    o_c = output[..., :L_c, :]
+    o_x = output[..., L_c:, :]
+
+    return o_c, o_x, logits
+
