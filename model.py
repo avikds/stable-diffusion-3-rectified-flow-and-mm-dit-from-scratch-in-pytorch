@@ -509,3 +509,142 @@ def text_conditioning(tokens, encoders, drop_p=0.0, generator=None):
 
     return c_vec, c_ctxt
 
+# Step 7 - patchify
+def patchify(x, p=2):
+    """
+    Convert an image tensor into a sequence of non-overlapping patches.
+
+    Input:
+        x: Tensor of shape (B, C, H, W).
+
+    Output:
+        Tensor of shape (B, (H/p)*(W/p), p*p*C).
+
+    Patches are arranged in row-major order:
+        patch position = patch_row * (W/p) + patch_col.
+
+    Within each patch, values are flattened in the order:
+        pixel row -> pixel column -> channel.
+
+    Args:
+        x (torch.Tensor): Input image tensor.
+        p (int): Patch size.
+
+    Returns:
+        torch.Tensor: Flattened image patches.
+    """
+    # Validate the input dimensions.
+    if x.ndim != 4:
+        raise ValueError(
+            "Input must have shape (B, C, H, W)."
+        )
+
+    if p <= 0:
+        raise ValueError("Patch size p must be positive.")
+
+    B, C, H, W = x.shape
+
+    # Ensure that the image dimensions are divisible by the patch size.
+    if H % p != 0 or W % p != 0:
+        raise ValueError(
+            "Image height and width must be divisible by patch size."
+        )
+
+    # Calculate the number of patches along each spatial dimension.
+    H_p = H // p
+    W_p = W // p
+
+    # Split the image into individual patch dimensions.
+    # Shape: (B, C, H_p, p, W_p, p)
+    x = x.reshape(B, C, H_p, p, W_p, p)
+
+    # Rearrange dimensions to obtain:
+    # (B, H_p, W_p, p, p, C)
+    #
+    # This ensures row-major patch ordering and pixel values
+    # ordered as row, column, channel within each patch.
+    x = x.permute(0, 2, 4, 3, 5, 1).contiguous()
+
+    # Flatten the patch grid and the individual patch contents.
+    # Final shape: (B, H_p * W_p, p * p * C)
+    seq = x.reshape(B, H_p * W_p, p * p * C)
+
+    return seq
+
+
+def unpatchify(seq, C, H, W, p=2):
+    """
+    Reconstruct an image tensor from a sequence of patches.
+
+    Input:
+        seq: Tensor of shape (B, (H/p)*(W/p), p*p*C).
+
+    Output:
+        Tensor of shape (B, C, H, W).
+
+    This function reverses the exact dimension rearrangement
+    performed by patchify().
+
+    Args:
+        seq (torch.Tensor): Flattened image patches.
+        C (int): Number of image channels.
+        H (int): Original image height.
+        W (int): Original image width.
+        p (int): Patch size.
+
+    Returns:
+        torch.Tensor: Reconstructed image tensor.
+    """
+    # Validate the input dimensions.
+    if seq.ndim != 3:
+        raise ValueError(
+            "Input sequence must have shape (B, N, patch_dim)."
+        )
+
+    if p <= 0:
+        raise ValueError("Patch size p must be positive.")
+
+    # Ensure that the original image dimensions are compatible
+    # with the specified patch size.
+    if H % p != 0 or W % p != 0:
+        raise ValueError(
+            "Image height and width must be divisible by patch size."
+        )
+
+    B, N, patch_dim = seq.shape
+
+    # Calculate the expected number of patches and patch dimension.
+    H_p = H // p
+    W_p = W // p
+
+    expected_N = H_p * W_p
+    expected_patch_dim = p * p * C
+
+    # Verify that the sequence dimensions match the requested image.
+    if N != expected_N:
+        raise ValueError(
+            f"Expected {expected_N} patches, but received {N}."
+        )
+
+    if patch_dim != expected_patch_dim:
+        raise ValueError(
+            f"Expected patch dimension {expected_patch_dim}, "
+            f"but received {patch_dim}."
+        )
+
+    # Restore the individual patch dimensions.
+    # Shape: (B, H_p, W_p, p, p, C)
+    x = seq.reshape(B, H_p, W_p, p, p, C)
+
+    # Reverse the permutation performed by patchify():
+    # (B, H_p, W_p, p, p, C)
+    #          ->
+    # (B, C, H_p, p, W_p, p)
+    x = x.permute(0, 5, 1, 3, 2, 4).contiguous()
+
+    # Merge the patch-grid dimensions and within-patch dimensions.
+    # Final shape: (B, C, H, W)
+    x = x.reshape(B, C, H, W)
+
+    return x
+
