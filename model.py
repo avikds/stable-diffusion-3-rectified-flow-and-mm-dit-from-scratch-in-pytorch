@@ -99,3 +99,69 @@ def log_snr(t, kind="rf"):
 
     return lam, dlam
 
+# Step 2 - eps_from_output
+def eps_from_output(out, z, t, form):
+    """
+    Convert a network output into its equivalent noise prediction.
+
+    Supported formulations:
+        - "rf":     Rectified Flow with velocity prediction.
+        - "eps/cos": Cosine schedule with noise prediction.
+        - "v/cos":  Cosine schedule with velocity prediction.
+
+    Args:
+        out (torch.Tensor): Network output with shape (B, ...).
+        z (torch.Tensor): Noisy input with shape (B, ...).
+        t (torch.Tensor): Timesteps with shape (B,).
+        form (str): Prediction formulation.
+
+    Returns:
+        torch.Tensor: Equivalent noise prediction with the same
+                      shape as z.
+    """
+    # Validate the prediction formulation.
+    if form not in ("rf", "eps/cos", "v/cos"):
+        raise ValueError(
+            f"Unsupported formulation: {form!r}. "
+            "Expected 'rf', 'eps/cos', or 'v/cos'."
+        )
+
+    # When the network directly predicts noise, no conversion
+    # is required.
+    if form == "eps/cos":
+        return out
+
+    # Broadcast timesteps to match the dimensions of the noisy input.
+    t = bcast(t, z)
+
+    if form == "rf":
+        # Rectified Flow: the network predicts velocity.
+        # Convert velocity prediction into noise prediction.
+        a, b, da, db = path_coefficients(t, kind="rf")
+
+        # Obtain the time derivative of the log signal-to-noise ratio.
+        lam, dlam = log_snr(t, kind="rf")
+
+        # Convert velocity prediction to equivalent noise prediction:
+        #
+        # eps_theta = -2 / (dlam * b) *
+        #             (out - (da / a) * z)
+        eps = (-2.0 / (dlam * b)) * (
+            out - (da / a) * z
+        )
+
+        return eps
+
+    elif form == "v/cos":
+        # Cosine schedule: the network predicts v-parameterization.
+        #
+        # v = a * eps - b * x0
+        #
+        # Convert v-prediction into noise prediction:
+        # eps_theta = a * v_theta + b * z
+        a, b, _, _ = path_coefficients(t, kind="cos")
+
+        eps = a * out + b * z
+
+        return eps
+

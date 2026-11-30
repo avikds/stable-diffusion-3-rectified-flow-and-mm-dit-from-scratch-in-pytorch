@@ -11,6 +11,7 @@ python scaffold.py
 ## Steps
 
 - [x] **1.** path_coefficients
+- [x] **2.** eps_from_output
 
 ---
 
