@@ -28,8 +28,6 @@ python scaffold.py
 ## Results
 
 ```
-C:\Users\avikd\AppData\Roaming\Python\Python314\site-packages\triton\windows_utils.py:465: UserWarning: Failed to find CUDA. Install CUDA Toolkit (https://developer.nvidia.com/cuda-downloads) or set CUDA_HOME / CUDA_PATH environment variable.
-  warnings.warn("Failed to find CUDA."
 Data: 1,500 training and 297 test digits, 8 x 8, normalised with mean 0.305 and std 0.375.
 Captions: 5 templates per digit ('the digit seven', 'a handwritten eight', ...), 3 frozen random text encoders.
 Judge (stand-in for CLIP and Inception features): test accuracy 92.3%; real test digits get
