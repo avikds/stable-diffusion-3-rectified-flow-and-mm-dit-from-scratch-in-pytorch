@@ -1321,6 +1321,56 @@ def train_flow(
     kind = "rf" if form == "rf" else "cos"
 
     # ---------------------------------------------------------
+    # Generate caption tokens locally.
+    # This avoids depending on caption_tokens() in scaffold.py.
+    # ---------------------------------------------------------
+    number_words = [
+        "zero", "one", "two", "three", "four",
+        "five", "six", "seven", "eight", "nine"
+    ]
+
+    templates = [
+        "a {}", "the digit {}", "a handwritten {}",
+        "the handwritten digit {}", "number {}"
+    ]
+
+    vocab = [
+        "<pad>", "a", "an", "the", "digit",
+        "handwritten", "number"
+    ] + number_words
+
+    def make_caption_tokens(batch_labels):
+        template_ids = torch.randint(
+            len(templates),
+            (len(batch_labels),),
+            generator=g
+        )
+
+        texts = []
+
+        for label, template_id in zip(batch_labels, template_ids):
+            text = templates[int(template_id)].format(
+                number_words[int(label)]
+            )
+
+            texts.append(text.replace("a eight", "an eight"))
+
+        tokens = torch.zeros(
+            len(texts),
+            4,
+            dtype=torch.long
+        )
+
+        for i, text in enumerate(texts):
+            words = text.split()[:4]
+
+            tokens[i, :len(words)] = torch.tensor(
+                [vocab.index(word) for word in words]
+            )
+
+        return tokens
+
+    # ---------------------------------------------------------
     # Training loop.
     # ---------------------------------------------------------
     for _ in range(steps):
@@ -1336,7 +1386,7 @@ def train_flow(
         x0 = images[idx]
 
         # 2. Generate caption tokens for the selected images.
-        tokens = caption_tokens(labels[idx], g)
+        tokens = make_caption_tokens(labels[idx])
 
         # 3. Compute text conditioning.
         #    The three frozen text encoders are evaluated without
