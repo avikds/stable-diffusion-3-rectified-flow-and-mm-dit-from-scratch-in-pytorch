@@ -165,3 +165,94 @@ def eps_from_output(out, z, t, form):
 
         return eps
 
+# Step 3 - formulation_loss
+def formulation_loss(out, z, eps, t, form):
+    """
+    Compute the unified weighted noise-prediction loss.
+
+    Supports three prediction formulations:
+        - "rf":     Rectified Flow (velocity prediction).
+        - "eps/cos": Cosine schedule (noise prediction).
+        - "v/cos":  Cosine schedule (velocity prediction).
+
+    The per-sample loss is:
+
+        L = -0.5 * w_t * lambda'_t *
+            ||eps_theta - eps||^2
+
+    All computations are performed in float64 for numerical
+    stability, and the final scalar is returned in the original
+    dtype of the network output.
+
+    Args:
+        out (torch.Tensor): Network output with shape (B, ...).
+        z (torch.Tensor): Noisy input with shape (B, ...).
+        eps (torch.Tensor): Target Gaussian noise with shape (B, ...).
+        t (torch.Tensor): Timesteps with shape (B,).
+        form (str): Prediction formulation.
+
+    Returns:
+        torch.Tensor: Scalar mean loss (0-dimensional tensor).
+    """
+    # Validate the prediction formulation.
+    if form not in ("rf", "eps/cos", "v/cos"):
+        raise ValueError(
+            f"Unsupported formulation: {form!r}. "
+            "Expected 'rf', 'eps/cos', or 'v/cos'."
+        )
+
+    # Preserve the original network output dtype for the final loss.
+    original_dtype = out.dtype
+
+    # Perform all subsequent calculations in float64 to improve
+    # numerical stability, particularly near t = 1.
+    out = out.double()
+    z = z.double()
+    eps = eps.double()
+    t = t.double()
+
+    # Convert the network output into its equivalent noise prediction.
+    # This reuses the implementation from Step 2.
+    eps_theta = eps_from_output(out, z, t, form)
+
+    # Select the appropriate interpolation path.
+    kind = "rf" if form == "rf" else "cos"
+
+    # Obtain the log-SNR and its time derivative.
+    # This reuses the implementation from Step 1.
+    lam, dlam = log_snr(t, kind=kind)
+
+    # Compute the formulation-specific weighting factor.
+    if form == "rf":
+        # Rectified Flow:
+        # w_t = t / (1 - t)
+        w = t / (1.0 - t)
+
+    elif form == "eps/cos":
+        # Cosine noise prediction:
+        # w_t = sech(lambda_t / 2)
+        w = 1.0 / torch.cosh(lam / 2.0)
+
+    else:  # form == "v/cos"
+        # Cosine velocity prediction:
+        # w_t = exp(-lambda_t / 2)
+        w = torch.exp(-lam / 2.0)
+
+    # Calculate the squared noise-prediction error.
+    # Flatten all non-batch dimensions and sum over them so that
+    # each sample contributes one scalar loss.
+    squared_error = (
+        (eps_theta - eps)
+        .reshape(out.shape[0], -1)
+        .square()
+        .sum(dim=1)
+    )
+
+    # Compute the weighted loss independently for each sample.
+    per_sample_loss = -0.5 * w * dlam * squared_error
+
+    # Average over the batch and restore the original output dtype.
+    loss = per_sample_loss.mean().to(dtype=original_dtype)
+
+    return loss
+
