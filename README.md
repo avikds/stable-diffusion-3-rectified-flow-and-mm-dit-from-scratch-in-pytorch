@@ -21,6 +21,7 @@ python scaffold.py
 - [x] **9.** RMSNorm
 - [x] **10.** MMDiTBlock
 - [x] **11.** MMDiT
+- [x] **12.** train_flow
 
 ---
 

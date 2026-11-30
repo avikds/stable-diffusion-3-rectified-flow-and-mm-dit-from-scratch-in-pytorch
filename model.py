@@ -1250,3 +1250,170 @@ class MMDiT(nn.Module):
             self.patch
         )
 
+# Step 12 - train_flow
+def train_flow(
+    model,
+    images,
+    labels,
+    encoders,
+    steps,
+    form="rf",
+    sampler="uniform",
+    m=0.0,
+    s=1.0,
+    alpha=1.0,
+    batch_size=32,
+    lr=3e-3,
+    drop_p=0.464,
+    seed=0
+):
+    """
+    Train an MM-DiT model using the unified flow formulation loss.
+
+    Each training step performs the following operations:
+
+        1. Sample image indices.
+        2. Generate caption tokens.
+        3. Compute text conditioning with caption dropout.
+        4. Sample and shift timesteps.
+        5. Generate Gaussian noise.
+        6. Construct the noisy interpolation path.
+        7. Compute the formulation-specific loss.
+        8. Update model parameters using AdamW.
+
+    Args:
+        model (nn.Module): MM-DiT network.
+        images (torch.Tensor): Training images.
+        labels: Corresponding image labels or captions.
+        encoders (tuple): Frozen text encoders.
+        steps (int): Number of optimization steps.
+        form (str): Prediction formulation ("rf", "eps/cos", or "v/cos").
+        sampler (str): Timestep sampling strategy.
+        m (float): Logit-normal location parameter.
+        s (float): Sampling scale parameter.
+        alpha (float): Resolution-dependent timestep shift.
+        batch_size (int): Number of training samples per step.
+        lr (float): AdamW learning rate.
+        drop_p (float): Caption dropout probability.
+        seed (int): Random seed.
+
+    Returns:
+        list: Training losses as Python floating-point numbers.
+    """
+
+    # Create a reproducible random number generator.
+    g = torch.Generator().manual_seed(seed)
+
+    # Initialize the AdamW optimizer with PyTorch default settings.
+    opt = torch.optim.AdamW(
+        model.parameters(),
+        lr=lr
+    )
+
+    # Enable training mode for the model.
+    model.train()
+
+    # Store the loss from every optimization step.
+    losses = []
+
+    # Select the appropriate interpolation path.
+    kind = "rf" if form == "rf" else "cos"
+
+    # ---------------------------------------------------------
+    # Training loop.
+    # ---------------------------------------------------------
+    for _ in range(steps):
+
+        # 1. Sample image indices and retrieve the corresponding
+        #    clean training images.
+        idx = torch.randint(
+            len(images),
+            (batch_size,),
+            generator=g
+        )
+
+        x0 = images[idx]
+
+        # 2. Generate caption tokens for the selected images.
+        tokens = caption_tokens(labels[idx], g)
+
+        # 3. Compute text conditioning.
+        #    The three frozen text encoders are evaluated without
+        #    constructing gradients, while caption dropout remains
+        #    controlled by the shared random generator.
+        with torch.no_grad():
+            c_vec, c_ctxt = text_conditioning(
+                tokens,
+                encoders,
+                drop_p,
+                g
+            )
+
+        # 4. Sample training timesteps and apply the resolution-
+        #    dependent timestep shift.
+        t = sample_timesteps(
+            batch_size,
+            sampler,
+            g,
+            m,
+            s
+        )
+
+        t = shift_timesteps(t, alpha)
+
+        # 5. Generate Gaussian noise with the same shape as x0.
+        eps = torch.randn(
+            x0.shape,
+            generator=g
+        )
+
+        # -----------------------------------------------------
+        # Construct the noisy interpolation path.
+        # -----------------------------------------------------
+        # z_t = a_t * x0 + b_t * eps
+        #
+        # The coefficient schedule depends on the formulation:
+        # Rectified Flow uses the straight-line path, while the
+        # other formulations use the cosine path.
+
+        a, b, _, _ = path_coefficients(
+            t,
+            kind=kind
+        )
+
+        # Broadcast the per-sample coefficients across the
+        # image dimensions.
+        z = (
+            bcast(a, x0) * x0
+            + bcast(b, x0) * eps
+        )
+
+        # -----------------------------------------------------
+        # Compute the unified formulation loss.
+        # -----------------------------------------------------
+        # The network output is converted internally into an
+        # equivalent noise prediction by formulation_loss().
+        out = model(z, t, c_vec, c_ctxt)
+
+        loss = formulation_loss(
+            out,
+            z,
+            eps,
+            t,
+            form
+        )
+
+        # -----------------------------------------------------
+        # Optimize the model parameters.
+        # -----------------------------------------------------
+        opt.zero_grad()
+
+        loss.backward()
+
+        opt.step()
+
+        # Store the loss as a standard Python float.
+        losses.append(loss.item())
+
+    return losses
+
