@@ -10,6 +10,19 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+def bcast(t, x):
+    """
+    Reshape a batch of values to broadcast across the dimensions of x.
+
+    Args:
+        t: Tensor with shape (B,).
+        x: Reference tensor with shape (B, ...).
+
+    Returns:
+        Tensor with shape (B, 1, 1, ...).
+    """
+    return t.reshape(-1, *([1] * (x.dim() - 1)))
+
 def path_coefficients(t, kind="rf"):
     """
     Return (a, b, da, db) for the interpolation path:
