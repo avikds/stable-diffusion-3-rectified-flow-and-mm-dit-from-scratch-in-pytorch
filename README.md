@@ -15,6 +15,7 @@ python scaffold.py
 - [x] **3.** formulation_loss
 - [x] **4.** sample_timesteps
 - [x] **5.** shift_timesteps
+- [x] **6.** text_conditioning
 
 ---
 

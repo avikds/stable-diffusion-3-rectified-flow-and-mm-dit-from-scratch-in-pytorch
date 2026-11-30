@@ -367,3 +367,145 @@ def shift_timesteps(t, alpha):
 
     return shifted_t
 
+# Step 6 - text_conditioning
+def text_conditioning(tokens, encoders, drop_p=0.0, generator=None):
+    """
+    Combine outputs from three frozen text encoders:
+    CLIP-L, OpenCLIP bigG, and T5.
+
+    The pooled CLIP representations are concatenated to form c_vec.
+
+    The CLIP hidden states are concatenated along the feature dimension,
+    right-padded to match the T5 hidden dimension, and then concatenated
+    with the T5 hidden states along the sequence dimension to form c_ctxt.
+
+    Caption dropout is independently applied to each encoder's output.
+
+    Args:
+        tokens (torch.Tensor): Token IDs with shape (B, L).
+        encoders (tuple): Tuple containing (clip_l, clip_g, t5).
+        drop_p (float): Probability of dropping each encoder's output.
+        generator (torch.Generator, optional): Random generator for
+            reproducible caption dropout.
+
+    Returns:
+        tuple:
+            c_vec (torch.Tensor): Combined pooled CLIP representation
+                with shape (B, P_l + P_g).
+            c_ctxt (torch.Tensor): Combined text context with shape
+                (B, 2L, W_t5).
+    """
+    # Validate the caption dropout probability.
+    if not 0.0 <= drop_p <= 1.0:
+        raise ValueError("drop_p must be between 0.0 and 1.0.")
+
+    # Unpack the three frozen text encoders.
+    clip_l, clip_g, t5 = encoders
+
+    # Run all three encoders on the input tokens.
+    # Each CLIP encoder returns (pooled_output, hidden_states).
+    pooled_l, hidden_l = clip_l(tokens)
+    pooled_g, hidden_g = clip_g(tokens)
+
+    # T5 returns its final hidden states.
+    hidden_t5 = t5(tokens)
+
+    # Apply independent caption dropout to each encoder.
+    # Exactly one random tensor of shape (B, 3) is drawn when
+    # dropout is enabled.
+    if drop_p > 0.0:
+        keep = torch.rand(
+            tokens.shape[0],
+            3,
+            generator=generator
+        ) >= drop_p
+
+        # Drop the pooled and token representations of CLIP-L.
+        mask = keep[:, 0].to(
+            device=pooled_l.device,
+            dtype=pooled_l.dtype
+        )
+        pooled_l = pooled_l * mask.unsqueeze(-1)
+
+        mask = keep[:, 0].to(
+            device=hidden_l.device,
+            dtype=hidden_l.dtype
+        )
+        hidden_l = hidden_l * mask.view(-1, 1, 1)
+
+        # Drop the pooled and token representations of CLIP-G.
+        mask = keep[:, 1].to(
+            device=pooled_g.device,
+            dtype=pooled_g.dtype
+        )
+        pooled_g = pooled_g * mask.unsqueeze(-1)
+
+        mask = keep[:, 1].to(
+            device=hidden_g.device,
+            dtype=hidden_g.dtype
+        )
+        hidden_g = hidden_g * mask.view(-1, 1, 1)
+
+        # Drop the T5 token representations.
+        mask = keep[:, 2].to(
+            device=hidden_t5.device,
+            dtype=hidden_t5.dtype
+        )
+        hidden_t5 = hidden_t5 * mask.view(-1, 1, 1)
+
+    # ---------------------------------------------------------
+    # 1. Construct the pooled conditioning vector.
+    # ---------------------------------------------------------
+    # Concatenate the two pooled CLIP representations.
+    # CLIP-L comes first, followed by CLIP-G.
+    c_vec = torch.cat(
+        [pooled_l, pooled_g],
+        dim=-1
+    )
+
+    # ---------------------------------------------------------
+    # 2. Construct the CLIP token representation.
+    # ---------------------------------------------------------
+    # Concatenate CLIP-L and CLIP-G hidden states along
+    # the feature dimension, keeping CLIP-L first.
+    clip_hidden = torch.cat(
+        [hidden_l, hidden_g],
+        dim=-1
+    )
+
+    # Determine how much right-padding is required to match
+    # the hidden dimension of T5.
+    t5_width = hidden_t5.shape[-1]
+    clip_width = clip_hidden.shape[-1]
+
+    pad_width = t5_width - clip_width
+
+    if pad_width < 0:
+        raise ValueError(
+            "Combined CLIP hidden dimension cannot exceed "
+            "the T5 hidden dimension."
+        )
+
+    # Zero-pad the CLIP representation on the right.
+    if pad_width > 0:
+        padding = clip_hidden.new_zeros(
+            (*clip_hidden.shape[:-1], pad_width)
+        )
+
+        clip_hidden = torch.cat(
+            [clip_hidden, padding],
+            dim=-1
+        )
+
+    # ---------------------------------------------------------
+    # 3. Combine CLIP and T5 token sequences.
+    # ---------------------------------------------------------
+    # Place CLIP tokens first, followed by T5 tokens.
+    # Both representations now have the same hidden dimension.
+    c_ctxt = torch.cat(
+        [clip_hidden, hidden_t5],
+        dim=1
+    )
+
+    return c_vec, c_ctxt
+
