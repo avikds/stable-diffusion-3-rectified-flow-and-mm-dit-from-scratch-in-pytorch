@@ -7,6 +7,7 @@ Assembled from your step-by-step solutions.
 import numpy as np
 
 # Step 1 - path_coefficients
+import math
 import torch
 import torch.nn as nn
 
@@ -22,6 +23,35 @@ def bcast(t, x):
         Tensor with shape (B, 1, 1, ...).
     """
     return t.reshape(-1, *([1] * (x.dim() - 1)))
+
+
+def timestep_embedding(t, dim, max_period=10000.0):
+    """
+    Sinusoidal embedding of timesteps.
+
+    Args:
+        t: Tensor of shape (B,) containing timesteps.
+        dim: Embedding dimension.
+        max_period: Maximum period for the frequency calculation.
+
+    Returns:
+        Tensor of shape (B, dim).
+    """
+    half = dim // 2
+
+    freqs = torch.exp(
+        -math.log(max_period)
+        * torch.arange(half, dtype=torch.float32)
+        / half
+    )
+
+    args = 1000.0 * t.float()[:, None] * freqs[None]
+
+    return torch.cat(
+        [torch.cos(args), torch.sin(args)],
+        dim=-1
+    )
+
 
 def path_coefficients(t, kind="rf"):
     """
