@@ -22,6 +22,7 @@ python scaffold.py
 - [x] **10.** MMDiTBlock
 - [x] **11.** MMDiT
 - [x] **12.** train_flow
+- [x] **13.** euler_sample
 
 ---
 

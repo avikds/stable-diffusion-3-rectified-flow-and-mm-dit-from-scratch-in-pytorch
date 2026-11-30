@@ -1417,3 +1417,199 @@ def train_flow(
 
     return losses
 
+# Step 13 - euler_sample
+def velocity_from_output(out, z, t, form):
+    """
+    Convert a network prediction into the velocity dz/dt
+    of the corresponding interpolation path.
+
+    Supported formulations:
+        - "rf":      Direct velocity prediction.
+        - "v/cos":   Cosine path with velocity prediction.
+        - "eps/cos": Cosine path with noise prediction.
+
+    Args:
+        out (torch.Tensor): Network output, shape (B, ...).
+        z (torch.Tensor): Current noisy state, shape (B, ...).
+        t (torch.Tensor): Current timesteps, shape (B,).
+        form (str): Prediction formulation.
+
+    Returns:
+        torch.Tensor: Velocity dz/dt with the same shape as z.
+    """
+    # Validate the prediction formulation.
+    if form not in ("rf", "v/cos", "eps/cos"):
+        raise ValueError(
+            f"Unsupported formulation: {form!r}. "
+            "Expected 'rf', 'v/cos', or 'eps/cos'."
+        )
+
+    # Rectified Flow directly predicts the velocity.
+    if form == "rf":
+        return out
+
+    # The remaining formulations use the cosine interpolation path.
+    a, b, da, db = path_coefficients(t, kind="cos")
+
+    # Broadcast scalar coefficients across all non-batch dimensions.
+    a = bcast(a, z)
+    b = bcast(b, z)
+    da = bcast(da, z)
+    db = bcast(db, z)
+
+    # ---------------------------------------------------------
+    # Cosine path with v-prediction.
+    # ---------------------------------------------------------
+    if form == "v/cos":
+        # Recover the clean data prediction:
+        # x0_hat = a * z - b * v_theta
+        x0_hat = a * z - b * out
+
+        # Recover the Gaussian noise prediction:
+        # eps_hat = a * v_theta + b * z
+        eps_hat = a * out + b * z
+
+    # ---------------------------------------------------------
+    # Cosine path with noise prediction.
+    # ---------------------------------------------------------
+    else:  # form == "eps/cos"
+
+        # The network directly predicts Gaussian noise.
+        eps_hat = out
+
+        # Recover the clean data prediction:
+        # x0_hat = (z - b * eps_hat) / a
+        x0_hat = (z - b * eps_hat) / a
+
+    # ---------------------------------------------------------
+    # Calculate the velocity of the interpolation path.
+    # ---------------------------------------------------------
+    # dz/dt = da/dt * x0_hat + db/dt * eps_hat
+    velocity = da * x0_hat + db * eps_hat
+
+    return velocity
+
+
+def euler_sample(
+    out_fn,
+    noise,
+    n_steps,
+    form="rf",
+    alpha=1.0,
+    t_max=1.0
+):
+    """
+    Generate samples using reverse-time Euler integration.
+
+    Integration proceeds from noise at t_max towards data at t=0.
+
+    The sampling grid is constructed as:
+
+        ts = shift_timesteps(
+            torch.linspace(t_max, 0, n_steps + 1),
+            alpha
+        )
+
+    At every step:
+        1. Evaluate the network.
+        2. Convert its output into path velocity.
+        3. Perform an Euler update.
+        4. Accumulate the per-sample path length.
+
+    Args:
+        out_fn (callable): Function taking (z, t) and returning
+            the network prediction.
+        noise (torch.Tensor): Initial Gaussian noise with shape (B, ...).
+        n_steps (int): Number of Euler integration steps.
+        form (str): Prediction formulation.
+        alpha (float): Resolution-dependent timestep shift.
+        t_max (float): Initial integration time.
+
+    Returns:
+        tuple:
+            z (torch.Tensor): Generated samples.
+            path_length (torch.Tensor): Total path length for each
+                sample, with shape (B,).
+    """
+    # Validate the prediction formulation.
+    if form not in ("rf", "v/cos", "eps/cos"):
+        raise ValueError(
+            f"Unsupported formulation: {form!r}. "
+            "Expected 'rf', 'v/cos', or 'eps/cos'."
+        )
+
+    # Validate the number of Euler integration steps.
+    if n_steps <= 0:
+        raise ValueError("n_steps must be positive.")
+
+    # The noise tensor must contain a batch dimension.
+    if noise.ndim < 2:
+        raise ValueError(
+            "noise must have a batch dimension and at least one "
+            "feature dimension."
+        )
+
+    # ---------------------------------------------------------
+    # 1. Construct the shifted reverse-time sampling grid.
+    # ---------------------------------------------------------
+    ts = torch.linspace(
+        t_max,
+        0.0,
+        n_steps + 1,
+        device=noise.device,
+        dtype=noise.dtype
+    )
+
+    ts = shift_timesteps(ts, alpha)
+
+    # Initialize the current state with the supplied Gaussian noise.
+    # Clone to avoid modifying the original noise tensor.
+    z = noise.clone()
+
+    # Initialize one accumulated path length per batch sample.
+    path_length = torch.zeros(
+        noise.shape[0],
+        device=noise.device,
+        dtype=noise.dtype
+    )
+
+    # ---------------------------------------------------------
+    # 2. Perform reverse-time Euler integration.
+    # ---------------------------------------------------------
+    for i in range(n_steps):
+
+        # Construct the batch of current timesteps.
+        # Shape: (B,)
+        t = ts[i].expand(noise.shape[0])
+
+        # Calculate the negative Euler time increment.
+        dt = ts[i + 1] - ts[i]
+
+        # Evaluate the network and convert its output into velocity.
+        velocity = velocity_from_output(
+            out_fn(z, t),
+            z,
+            t,
+            form
+        )
+
+        # Calculate the displacement for this Euler step.
+        displacement = dt * velocity
+
+        # Euler update:
+        # z_(t + dt) = z_t + dt * velocity
+        z = z + displacement
+
+        # Calculate the Euclidean norm of each sample's
+        # complete displacement, flattening all non-batch dimensions.
+        step_length = torch.linalg.vector_norm(
+            displacement.reshape(displacement.shape[0], -1),
+            ord=2,
+            dim=1
+        )
+
+        # Accumulate the sampling path length.
+        path_length = path_length + step_length
+
+    return z, path_length
+
