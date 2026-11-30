@@ -8,6 +8,7 @@ import numpy as np
 
 # Step 1 - path_coefficients
 import torch
+import torch.nn as nn
 
 def path_coefficients(t, kind="rf"):
     """
