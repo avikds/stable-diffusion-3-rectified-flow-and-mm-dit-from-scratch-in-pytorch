@@ -1,5 +1,5 @@
 """
-Small compatibility module for the Deep-ML Stable Diffusion 3 project.
+Small compatibility module for the Stable Diffusion 3 project.
 
 The scaffold calls:
 
