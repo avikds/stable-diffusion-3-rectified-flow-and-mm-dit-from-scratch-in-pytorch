@@ -766,3 +766,269 @@ class RMSNorm(nn.Module):
         # Normalize the input and apply the learnable scale.
         return (x / rms) * self.weight
 
+# Step 10 - MMDiTBlock
+import torch.nn.functional as F
+
+
+class MMDiTBlock(nn.Module):
+    """
+    One Multimodal Diffusion Transformer (MM-DiT) block.
+
+    Text and image streams maintain separate:
+        - Modulation layers
+        - QKV projection layers
+        - Output projection layers
+        - MLP networks
+        - Optional query/key RMSNorm layers
+
+    Both streams interact through a single joint-attention operation.
+
+    Conditioning from y modulates both streams using six
+    adaptive LayerNorm (adaLN) parameters.
+
+    Args:
+        hidden (int): Hidden feature dimension.
+        n_heads (int): Number of attention heads.
+        qk_norm (bool): Whether to apply RMSNorm to queries and keys.
+    """
+
+    def __init__(self, hidden, n_heads, qk_norm=True):
+        super().__init__()
+
+        if hidden <= 0 or n_heads <= 0:
+            raise ValueError("hidden and n_heads must be positive.")
+
+        if hidden % n_heads != 0:
+            raise ValueError(
+                "hidden must be divisible by n_heads."
+            )
+
+        # Store the transformer configuration.
+        self.hidden = hidden
+        self.n_heads = n_heads
+        self.head_dim = hidden // n_heads
+        self.qk_norm = qk_norm
+
+        # -----------------------------------------------------
+        # 1. Text stream (c) parameters.
+        # -----------------------------------------------------
+
+        # Six modulation vectors:
+        # alpha, beta, gamma, delta, epsilon, zeta.
+        self.mod_c = nn.Linear(hidden, 6 * hidden)
+
+        # Query, key and value projections.
+        self.qkv_c = nn.Linear(hidden, 3 * hidden)
+
+        # Attention output projection.
+        self.proj_c = nn.Linear(hidden, hidden)
+
+        # Feed-forward network.
+        self.mlp_c = nn.Sequential(
+            nn.Linear(hidden, 4 * hidden),
+            nn.GELU(),
+            nn.Linear(4 * hidden, hidden)
+        )
+
+        # -----------------------------------------------------
+        # 2. Image stream (x) parameters.
+        # -----------------------------------------------------
+
+        # Independent modulation parameters for image tokens.
+        self.mod_x = nn.Linear(hidden, 6 * hidden)
+
+        # Independent query, key and value projections.
+        self.qkv_x = nn.Linear(hidden, 3 * hidden)
+
+        # Independent attention output projection.
+        self.proj_x = nn.Linear(hidden, hidden)
+
+        # Independent feed-forward network.
+        self.mlp_x = nn.Sequential(
+            nn.Linear(hidden, 4 * hidden),
+            nn.GELU(),
+            nn.Linear(4 * hidden, hidden)
+        )
+
+        # -----------------------------------------------------
+        # 3. Optional query/key RMS normalization.
+        # -----------------------------------------------------
+
+        if self.qk_norm:
+            # Text stream query and key normalization.
+            self.q_norm_c = RMSNorm(self.head_dim)
+            self.k_norm_c = RMSNorm(self.head_dim)
+
+            # Image stream query and key normalization.
+            self.q_norm_x = RMSNorm(self.head_dim)
+            self.k_norm_x = RMSNorm(self.head_dim)
+
+        # Store the most recent attention logits for inspection.
+        self.last_logits = None
+
+    def forward(self, c, x, y):
+        """
+        Process text and image streams through one MM-DiT block.
+
+        Args:
+            c (torch.Tensor): Text tokens, shape (B, L_c, hidden).
+            x (torch.Tensor): Image tokens, shape (B, L_x, hidden).
+            y (torch.Tensor): Conditioning vector, shape (B, hidden).
+
+        Returns:
+            tuple:
+                Updated text tokens with shape (B, L_c, hidden).
+                Updated image tokens with shape (B, L_x, hidden).
+        """
+
+        # Validate input dimensions.
+        if c.ndim != 3 or x.ndim != 3 or y.ndim != 2:
+            raise ValueError(
+                "Expected c and x with shape (B, L, hidden) "
+                "and y with shape (B, hidden)."
+            )
+
+        if c.shape[0] != x.shape[0] or c.shape[0] != y.shape[0]:
+            raise ValueError("Batch dimensions must match.")
+
+        if (
+            c.shape[-1] != self.hidden
+            or x.shape[-1] != self.hidden
+            or y.shape[-1] != self.hidden
+        ):
+            raise ValueError(
+                "All feature dimensions must equal hidden."
+            )
+
+        # Apply SiLU to the conditioning vector.
+        y = F.silu(y)
+
+        # =====================================================
+        # 1. Text stream: modulation and QKV projections.
+        # =====================================================
+
+        # Generate six adaptive modulation vectors.
+        alpha_c, beta_c, gamma_c, delta_c, epsilon_c, zeta_c = (
+            self.mod_c(y)[:, None].chunk(6, dim=-1)
+        )
+
+        # Apply non-affine LayerNorm followed by modulation.
+        h_c = (
+            alpha_c * F.layer_norm(c, (self.hidden,))
+            + beta_c
+        )
+
+        # Project text features into queries, keys and values.
+        q_c, k_c, v_c = self.qkv_c(h_c).chunk(3, dim=-1)
+
+        # Reshape into multi-head attention format:
+        # (B, L_c, hidden) -> (B, heads, L_c, head_dim).
+        B, L_c, _ = q_c.shape
+
+        q_c = q_c.reshape(
+            B, L_c, self.n_heads, self.head_dim
+        ).transpose(1, 2)
+
+        k_c = k_c.reshape(
+            B, L_c, self.n_heads, self.head_dim
+        ).transpose(1, 2)
+
+        v_c = v_c.reshape(
+            B, L_c, self.n_heads, self.head_dim
+        ).transpose(1, 2)
+
+        # Apply RMSNorm to text queries and keys when enabled.
+        if self.qk_norm:
+            q_c = self.q_norm_c(q_c)
+            k_c = self.k_norm_c(k_c)
+
+        # =====================================================
+        # 2. Image stream: modulation and QKV projections.
+        # =====================================================
+
+        # Generate six independent image modulation vectors.
+        alpha_x, beta_x, gamma_x, delta_x, epsilon_x, zeta_x = (
+            self.mod_x(y)[:, None].chunk(6, dim=-1)
+        )
+
+        # Apply non-affine LayerNorm followed by modulation.
+        h_x = (
+            alpha_x * F.layer_norm(x, (self.hidden,))
+            + beta_x
+        )
+
+        # Project image features into queries, keys and values.
+        q_x, k_x, v_x = self.qkv_x(h_x).chunk(3, dim=-1)
+
+        # Reshape into multi-head attention format.
+        B, L_x, _ = q_x.shape
+
+        q_x = q_x.reshape(
+            B, L_x, self.n_heads, self.head_dim
+        ).transpose(1, 2)
+
+        k_x = k_x.reshape(
+            B, L_x, self.n_heads, self.head_dim
+        ).transpose(1, 2)
+
+        v_x = v_x.reshape(
+            B, L_x, self.n_heads, self.head_dim
+        ).transpose(1, 2)
+
+        # Apply RMSNorm to image queries and keys when enabled.
+        if self.qk_norm:
+            q_x = self.q_norm_x(q_x)
+            k_x = self.k_norm_x(k_x)
+
+        # =====================================================
+        # 3. Single joint text-image attention.
+        # =====================================================
+
+        # Both streams interact through the same attention operation.
+        # Text tokens are placed before image tokens.
+        o_c, o_x, logits = joint_attention(
+            q_c, k_c, v_c,
+            q_x, k_x, v_x
+        )
+
+        # Save detached attention logits for diagnostics.
+        self.last_logits = logits.detach()
+
+        # =====================================================
+        # 4. Text stream: attention and MLP residual updates.
+        # =====================================================
+
+        # Restore the text attention output to (B, L_c, hidden).
+        o_c = o_c.transpose(1, 2).reshape(
+            B, L_c, self.hidden
+        )
+
+        # Attention residual connection with adaptive gating.
+        c = c + gamma_c * self.proj_c(o_c)
+
+        # MLP residual connection with adaptive modulation.
+        c = c + zeta_c * self.mlp_c(
+            delta_c * F.layer_norm(c, (self.hidden,))
+            + epsilon_c
+        )
+
+        # =====================================================
+        # 5. Image stream: attention and MLP residual updates.
+        # =====================================================
+
+        # Restore the image attention output to (B, L_x, hidden).
+        o_x = o_x.transpose(1, 2).reshape(
+            B, L_x, self.hidden
+        )
+
+        # Attention residual connection with adaptive gating.
+        x = x + gamma_x * self.proj_x(o_x)
+
+        # MLP residual connection with adaptive modulation.
+        x = x + zeta_x * self.mlp_x(
+            delta_x * F.layer_norm(x, (self.hidden,))
+            + epsilon_x
+        )
+
+        return c, x
+

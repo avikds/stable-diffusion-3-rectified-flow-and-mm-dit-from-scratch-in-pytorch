@@ -19,6 +19,7 @@ python scaffold.py
 - [x] **7.** patchify
 - [x] **8.** joint_attention
 - [x] **9.** RMSNorm
+- [x] **10.** MMDiTBlock
 
 ---
 
