@@ -1032,3 +1032,221 @@ class MMDiTBlock(nn.Module):
 
         return c, x
 
+# Step 11 - MMDiT
+class MMDiT(nn.Module):
+    """
+    Complete Multimodal Diffusion Transformer (MM-DiT).
+
+    The network:
+        1. Converts image latents into patches and embeds them.
+        2. Embeds text context tokens.
+        3. Combines timestep and pooled text conditioning.
+        4. Processes both streams through MM-DiT blocks.
+        5. Applies final adaptive modulation to image tokens.
+        6. Reconstructs the predicted image from patches.
+
+    Args:
+        in_ch (int): Number of input image channels.
+        size (int): Spatial image resolution (height and width).
+        patch (int): Patch size.
+        hidden (int): Transformer hidden dimension.
+        depth (int): Number of MM-DiT blocks.
+        n_heads (int): Number of attention heads.
+        ctx_dim (int): Text context embedding dimension.
+        vec_dim (int): Pooled text conditioning dimension.
+        qk_norm (bool): Whether to use QK-RMSNorm.
+    """
+
+    def __init__(
+        self,
+        in_ch=1,
+        size=8,
+        patch=2,
+        hidden=48,
+        depth=2,
+        n_heads=2,
+        ctx_dim=64,
+        vec_dim=48,
+        qk_norm=True
+    ):
+        super().__init__()
+
+        # Store the main network configuration.
+        self.in_ch = in_ch
+        self.size = size
+        self.patch = patch
+        self.hidden = hidden
+
+        # Validate the image and patch configuration.
+        if patch <= 0 or size <= 0 or size % patch != 0:
+            raise ValueError(
+                "size must be positive and divisible by patch."
+            )
+
+        # -----------------------------------------------------
+        # 1. Image patch embedding.
+        # -----------------------------------------------------
+        # Each patch contains patch * patch * in_ch values.
+        # Project each flattened patch into the hidden dimension.
+        self.x_embed = nn.Linear(
+            patch * patch * in_ch,
+            hidden
+        )
+
+        # Learnable positional embeddings for image patches.
+        num_patches = (size // patch) ** 2
+
+        self.pos = nn.Parameter(
+            0.02 * torch.randn(1, num_patches, hidden)
+        )
+
+        # -----------------------------------------------------
+        # 2. Text context embedding.
+        # -----------------------------------------------------
+        # Project the combined CLIP and T5 token representations
+        # into the transformer hidden dimension.
+        self.c_embed = nn.Linear(
+            ctx_dim,
+            hidden
+        )
+
+        # -----------------------------------------------------
+        # 3. Timestep conditioning MLP.
+        # -----------------------------------------------------
+        # Converts timestep embeddings into hidden-dimensional
+        # conditioning vectors.
+        self.t_mlp = nn.Sequential(
+            nn.Linear(hidden, hidden),
+            nn.SiLU(),
+            nn.Linear(hidden, hidden)
+        )
+
+        # -----------------------------------------------------
+        # 4. Pooled text conditioning MLP.
+        # -----------------------------------------------------
+        # Projects the concatenated pooled CLIP representation
+        # into the transformer hidden dimension.
+        self.vec_mlp = nn.Sequential(
+            nn.Linear(vec_dim, hidden),
+            nn.SiLU(),
+            nn.Linear(hidden, hidden)
+        )
+
+        # -----------------------------------------------------
+        # 5. Stack of MM-DiT blocks.
+        # -----------------------------------------------------
+        # Every block maintains separate text and image weights
+        # while using a shared joint-attention operation.
+        self.blocks = nn.ModuleList([
+            MMDiTBlock(hidden, n_heads, qk_norm)
+            for _ in range(depth)
+        ])
+
+        # -----------------------------------------------------
+        # 6. Final adaptive modulation layer.
+        # -----------------------------------------------------
+        # Produces two conditioning vectors:
+        # alpha (scale) and beta (shift).
+        self.final_mod = nn.Linear(
+            hidden,
+            2 * hidden
+        )
+
+        # Project each image token back to its flattened
+        # patch representation.
+        self.final = nn.Linear(
+            hidden,
+            patch * patch * in_ch
+        )
+
+    def forward(self, z, t, c_vec, c_ctxt):
+        """
+        Forward pass through the complete MM-DiT network.
+
+        Args:
+            z (torch.Tensor): Noisy image latent,
+                shape (B, in_ch, size, size).
+
+            t (torch.Tensor): Timesteps,
+                shape (B,).
+
+            c_vec (torch.Tensor): Pooled text conditioning,
+                shape (B, vec_dim).
+
+            c_ctxt (torch.Tensor): Text context tokens,
+                shape (B, L, ctx_dim).
+
+        Returns:
+            torch.Tensor: Predicted image tensor with shape
+                (B, in_ch, size, size).
+        """
+
+        # -----------------------------------------------------
+        # 1. Construct the combined conditioning vector.
+        # -----------------------------------------------------
+        # Embed the timestep using the existing timestep_embedding
+        # function from the project.
+        t_emb = timestep_embedding(t, self.hidden)
+
+        # Combine timestep conditioning and pooled text conditioning.
+        y = (
+            self.t_mlp(t_emb)
+            + self.vec_mlp(c_vec)
+        )
+
+        # -----------------------------------------------------
+        # 2. Embed image and text tokens.
+        # -----------------------------------------------------
+        # Convert the noisy image into flattened patches,
+        # project them into the hidden dimension, and add
+        # learnable positional embeddings.
+        x = (
+            self.x_embed(patchify(z, self.patch))
+            + self.pos
+        )
+
+        # Project text context tokens into the hidden dimension.
+        c = self.c_embed(c_ctxt)
+
+        # -----------------------------------------------------
+        # 3. Process both streams through MM-DiT blocks.
+        # -----------------------------------------------------
+        # Text and image tokens interact through joint attention
+        # in every transformer block.
+        for block in self.blocks:
+            c, x = block(c, x, y)
+
+        # -----------------------------------------------------
+        # 4. Apply final adaptive modulation.
+        # -----------------------------------------------------
+        # Generate the final scale and shift vectors.
+        alpha, beta = (
+            self.final_mod(F.silu(y))[:, None]
+            .chunk(2, dim=-1)
+        )
+
+        # Normalize and modulate the image token representations.
+        x = F.layer_norm(
+            x,
+            (self.hidden,)
+        )
+
+        x = alpha * x + beta
+
+        # -----------------------------------------------------
+        # 5. Project image tokens back into patch space.
+        # -----------------------------------------------------
+        x = self.final(x)
+
+        # -----------------------------------------------------
+        # 6. Reconstruct the predicted image.
+        # -----------------------------------------------------
+        # The final text stream representation is not needed.
+        return unpatchify(
+            x,
+            self.in_ch,
+            self.size,
+            self.size,
+            self.patch
+        )
+

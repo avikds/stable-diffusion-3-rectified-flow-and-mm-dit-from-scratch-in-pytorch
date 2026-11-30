@@ -20,6 +20,7 @@ python scaffold.py
 - [x] **8.** joint_attention
 - [x] **9.** RMSNorm
 - [x] **10.** MMDiTBlock
+- [x] **11.** MMDiT
 
 ---
 
